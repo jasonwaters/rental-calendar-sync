@@ -148,7 +148,7 @@ npm run csv
 # 3. Track reservation changes (creates output/audit/*)
 npm run changes
 
-# 4. Generate iCal for calendar sync (creates output/reservations-YYYY.ics)
+# 4. Generate iCal for calendar sync (creates output/reservations-YYYY.ics and output/reservations.ics)
 npm run ical
 
 # 5. Analyze your data
@@ -191,7 +191,8 @@ Create calendar files for all reservations:
 
 ```bash
 npm run ical
-# Creates: output/reservations-YYYY.ics
+# Creates: output/reservations-YYYY.ics (one per year file)
+#          output/reservations.ics      (rolling, all years)
 ```
 
 This creates `.ics` files that can be:
@@ -200,6 +201,39 @@ This creates `.ics` files that can be:
 - Uploaded to S3 for automatic calendar syncing
 
 See [docs/ICAL-SYNC.md](docs/ICAL-SYNC.md) for detailed setup instructions.
+
+#### Rolling calendar (`reservations.ics`)
+
+When `npm run ical` processes all year files (no file argument), it also
+writes and uploads `reservations.ics`, a single year-agnostic feed:
+
+- **Contents:** stays that ended in the last 90 days plus all future stays,
+  across every `reservations-YYYY.json` in the output directory, ordered by
+  arrival.
+- **De-duplicated:** TrackHS returns any stay that *overlaps* the requested
+  date range, so a stay crossing New Year is in two year files. The rolling
+  feed keeps one copy per reservation ID, preferring the newer year's file
+  (the older one stops being refreshed on 1 January).
+- **Why:** subscribers such as Home Assistant or TRMNL point at one URL that
+  never changes, with no yearly re-configuration, and the file stays small
+  (about 400 bytes per stay).
+- **Archive:** the per-year `reservations-YYYY.ics` files are still written
+  and uploaded unchanged, for reviewing past years.
+
+To keep next year's bookings flowing before New Year, run the sync for both
+the current and the next year (the `-e` values override `.env`):
+
+```bash
+Y=$(date +%Y)
+for YEAR in "$Y" "$((Y + 1))"; do
+  docker-compose run --rm \
+    -e TRACKHS_START_DATE="$YEAR-01-01" -e TRACKHS_END_DATE="$YEAR-12-31" \
+    -e TRACKHS_OUTPUT_FILE="reservations-$YEAR.json" \
+    rental-calendar-sync
+done
+```
+
+Run the unit tests with `npm test`.
 
 ### Track Reservation Changes
 
