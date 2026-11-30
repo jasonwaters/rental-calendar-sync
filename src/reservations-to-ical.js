@@ -19,6 +19,14 @@ const CONFIG = {
   awsSecretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
 };
 
+// Year-agnostic feed for Home Assistant and TRMNL: recent past plus all future
+// stays, so it stays small and needs no yearly changes. Per-year files remain
+// the archive.
+const ROLLING_CALENDAR_FILE = "reservations.ics";
+const ROLLING_CALENDAR_NAME = "Reservations";
+const ROLLING_CALENDAR_LOOKBACK_DAYS = 90;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
 /**
  * Get reservation emoji based on type and status
  */
@@ -35,10 +43,10 @@ function getReservationEmoji(reservation) {
 /**
  * Generate iCal file from reservations using ical-generator
  */
-async function generateICalFile(reservations, year) {
+async function generateICalFile(reservations, calendarName) {
   // Create calendar
   const calendar = ical({
-    name: `Reservations ${year}`,
+    name: calendarName,
     prodId: {
       company: "TrackHS",
       product: "Reservations",
@@ -87,6 +95,49 @@ async function generateICalFile(reservations, year) {
   });
 
   return calendar.toString();
+}
+
+/**
+ * Merge per-year reservation lists into one rolling window.
+ *
+ * TrackHS matches stays that overlap a year, so a stay crossing New Year is in
+ * both year files. The newer year's copy wins because the older file stops
+ * being refreshed on 1 January.
+ */
+function selectRollingWindow(
+  reservationsByYear,
+  now = new Date(),
+  lookbackDays = ROLLING_CALENDAR_LOOKBACK_DAYS,
+) {
+  const newestFirst = Object.keys(reservationsByYear).sort().reverse();
+  const byId = new Map();
+  for (const year of newestFirst) {
+    for (const reservation of reservationsByYear[year]) {
+      if (!byId.has(reservation.id)) byId.set(reservation.id, reservation);
+    }
+  }
+
+  const windowStart = now.getTime() - lookbackDays * MS_PER_DAY;
+  const endedRecentlyOrLater = (r) => new Date(r.departureTime).getTime() >= windowStart;
+  const byArrival = (a, b) => new Date(a.arrivalTime) - new Date(b.arrivalTime);
+  return [...byId.values()].filter(endedRecentlyOrLater).sort(byArrival);
+}
+
+/**
+ * Write and (optionally) upload the year-agnostic rolling calendar.
+ */
+async function publishRollingCalendar(reservationsByYear, outputDir, skipUpload) {
+  const path = require("path");
+  const reservations = selectRollingWindow(reservationsByYear);
+  const icalContent = await generateICalFile(reservations, ROLLING_CALENDAR_NAME);
+  const outputFile = path.join(outputDir, ROLLING_CALENDAR_FILE);
+
+  await fs.writeFile(outputFile, icalContent, "utf8");
+  console.log(`📅 Rolling calendar: ${reservations.length} reservations`);
+  console.log(`   ✓ Created: ${outputFile}`);
+  if (!skipUpload) {
+    await uploadToS3(icalContent, ROLLING_CALENDAR_FILE);
+  }
 }
 
 /**
@@ -204,6 +255,12 @@ Usage:
 Arguments:
   input-file.json            Input JSON file (default: process all reservations-*.json files)
 
+Output:
+  reservations-<year>.ics    One calendar per year file (the archive)
+  reservations.ics           Rolling calendar across all years: stays that ended in the
+                             last ${ROLLING_CALENDAR_LOOKBACK_DAYS} days plus all future stays, de-duplicated.
+                             Only written when all year files are processed.
+
 Options:
   --no-upload                Skip S3 upload even if configured
   --help, -h                 Show this help message
@@ -256,6 +313,8 @@ Environment Variables:
       );
     }
 
+    const reservationsByYear = {};
+
     // Process each file
     for (const fileName of filesToProcess) {
       const year = extractYear(fileName);
@@ -277,9 +336,10 @@ Environment Variables:
       }
 
       console.log(`   Found ${reservations.length} reservations`);
+      reservationsByYear[year] = reservations;
 
       // Generate iCal
-      const icalContent = await generateICalFile(reservations, year);
+      const icalContent = await generateICalFile(reservations, `Reservations ${year}`);
       const outputFileName = `reservations-${year}.ics`;
       const outputFile = path.join(outputDir, outputFileName);
 
@@ -291,6 +351,12 @@ Environment Variables:
       if (!skipUpload) {
         await uploadToS3(icalContent, outputFileName);
       }
+    }
+
+    // A single-file run lacks the other years, so it must not overwrite the
+    // rolling calendar.
+    if (!specificFile) {
+      await publishRollingCalendar(reservationsByYear, outputDir, skipUpload);
     }
 
     console.log("\n✓ Done!");
@@ -308,3 +374,5 @@ Environment Variables:
 if (require.main === module) {
   main();
 }
+
+module.exports = { selectRollingWindow, generateICalFile };

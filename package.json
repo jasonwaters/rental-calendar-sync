@@ -13,7 +13,8 @@
     "changes": "node src/track-reservation-changes.js",
     "analyze": "node src/analyze.js",
     "sync": "npm run fetch && npm run changes && npm run csv && npm run excel && npm run markdown && npm run ical",
-    "help": "node src/fetch-reservations.js --help"
+    "help": "node src/fetch-reservations.js --help",
+    "test": "node --test test/*.test.js"
   },
   "keywords": [
     "rental",
